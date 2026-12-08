@@ -1,0 +1,929 @@
+{
+  "name": "RA-2 Paper Search & Collection",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "Triggered by WF1 (webhook /paper-search) or daily at 07:00. Searches arXiv + Semantic Scholar per topic in a loop, merges and de-duplicates, stores new papers (status=new), then triggers WF3.",
+        "height": 150,
+        "width": 520
+      },
+      "id": "014ca1db-3d2a-4c74-b6f9-f63c8d7a6488",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "paper-search",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "2349e2ef-3924-4248-a58a-2e6fa61592ff",
+      "name": "Search Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        64,
+        240
+      ],
+      "webhookId": "9ffbcc04-865b-475b-80b7-ae04eecd1cbf"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * *"
+            }
+          ]
+        }
+      },
+      "id": "29270066-ba96-462b-a3a4-575eb42d71a7",
+      "name": "Daily Search 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        64,
+        448
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Topics",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "active",
+              "lookupValue": "yes"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "1cd4ebe4-a390-4b59-a710-c7c8161611ad",
+      "name": "Load Active Topics",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        288,
+        352
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Papers",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "d57ec081-2f29-456c-bdfa-e376299094d8",
+      "name": "Load Existing Papers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        512,
+        352
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF2 - choose which topics to search in this run\n// Webhook run  -> only the topic_id sent by WF1 (if any)\n// Schedule run -> every active topic\nconst MAX_TOPICS_PER_RUN = 25;\n\nlet wanted = null;\ntry {\n  wanted = $('Search Trigger').first().json.body?.topic_id || null;\n} catch (e) {\n  // Search Trigger did not run -> this is the scheduled execution\n}\n\nlet topics = $('Load Active Topics').all()\n  .map((i) => i.json)\n  .filter((t) => t.topic_id && String(t.active).toLowerCase() === 'yes');\nif (wanted) topics = topics.filter((t) => t.topic_id === wanted);\n\nreturn topics.slice(0, MAX_TOPICS_PER_RUN).map((t) => ({\n  json: { topic_id: t.topic_id, user_email: t.user_email, topic: t.topic, keywords: t.keywords || '' },\n}));\n"
+      },
+      "id": "db170c8d-be55-44e8-b895-c7e55488c25c",
+      "name": "Select Topics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "1fc916b5-2272-4a6f-9dbf-0f6951c953d0",
+      "name": "Each Topic",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        944,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF2 - build the arXiv and Semantic Scholar request URLs for one topic\nconst t = $input.first().json;\nconst kw = String(t.keywords || '').split(',').map((s) => s.trim()).filter(Boolean);\nconst year = new Date().getFullYear();\n\nconst STOP = new Set(['the', 'and', 'for', 'with', 'from', 'into', 'using', 'based', 'its', 'are', 'that', 'this']);\nconst words = t.topic.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP.has(w));\n// short topics -> exact phrase, longer topics -> AND of the main words\nconst arxivQuery = words.length <= 3\n  ? 'all:\"' + words.join(' ') + '\"'\n  : words.slice(0, 5).map((w) => 'all:' + w).join(' AND ');\n\nconst plus = (s) => encodeURIComponent(s).replace(/%20/g, '+');\nconst arxiv_url = 'https://export.arxiv.org/api/query?search_query=' + plus(arxivQuery) +\n  '&start=0&max_results=10&sortBy=submittedDate&sortOrder=descending';\n\nconst s2Query = [t.topic, ...kw.slice(0, 4)].join(' ');\nconst fields = 'title,abstract,year,authors,url,citationCount,externalIds,publicationDate,openAccessPdf';\nconst s2_url = 'https://api.semanticscholar.org/graph/v1/paper/search?query=' + plus(s2Query) +\n  '&limit=10&year=' + (year - 2) + '-&fields=' + fields;\n\nreturn [{ json: { ...t, arxiv_url, s2_url } }];\n"
+      },
+      "id": "57643d3f-ae0b-4f9c-b4d5-7141badfe4f0",
+      "name": "Build Queries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1168,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.arxiv_url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "50c14bef-e03b-4fb9-87fe-a0e04650ef62",
+      "name": "Fetch arXiv",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1392,
+        464
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "id": "ba50f5c3-ea37-4b50-b1c9-b5546cefa141",
+      "name": "Polite Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1600,
+        464
+      ],
+      "webhookId": "b87ba30b-9ff8-4883-b5cb-380d960f5dbc"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Build Queries').first().json.s2_url }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "3be677a1-064d-4eb4-b93a-46afb0dea3f5",
+      "name": "Fetch Semantic Scholar",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1824,
+        464
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 6000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF2 - parse arXiv (Atom XML) + Semantic Scholar (JSON), merge, drop papers already stored\nconst MAX_NEW_PER_TOPIC = 8;\nconst ctx = $('Build Queries').first().json;\n\nlet arxivRaw = '';\ntry { arxivRaw = String($('Fetch arXiv').first().json.data || ''); } catch (e) { /* source failed */ }\nconst s2Resp = $input.first().json || {};\n\nconst decode = (s) => String(s || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '\"').replace(/&#39;|&apos;/g, \"'\").replace(/&amp;/g, '&');\nconst clean = (s) => decode(s).replace(/\\s+/g, ' ').trim();\nconst tag = (xml, name) => {\n  const m = xml.match(new RegExp('<' + name + '(?:\\\\s[^>]*)?>([\\\\s\\\\S]*?)</' + name + '>'));\n  return m ? clean(m[1]) : '';\n};\nconst hash = (s) => {\n  let a = 5381, c2 = 7;\n  for (let i = 0; i < s.length; i++) {\n    const c = s.charCodeAt(i);\n    a = (Math.imul(a, 33) ^ c) >>> 0;\n    c2 = (Math.imul(c2, 131) + c) >>> 0;\n  }\n  return a.toString(36) + c2.toString(36);\n};\nconst normTitle = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();\n\n// ---- arXiv ----\nconst fromArxiv = [];\nconst entryRe = /<entry>([\\s\\S]*?)<\\/entry>/g;\nlet m;\nwhile ((m = entryRe.exec(arxivRaw)) !== null) {\n  const e = m[1];\n  const absUrl = tag(e, 'id');\n  const pdf = e.match(/<link[^>]*title=\"pdf\"[^>]*href=\"([^\"]+)\"/) || e.match(/<link[^>]*href=\"([^\"]+)\"[^>]*title=\"pdf\"/);\n  fromArxiv.push({\n    title: tag(e, 'title'),\n    abstract: tag(e, 'summary'),\n    authors: [...e.matchAll(/<author>\\s*<name>([\\s\\S]*?)<\\/name>/g)].map((x) => clean(x[1])),\n    published: tag(e, 'published'),\n    arxiv_id: absUrl.replace(/^.*\\/abs\\//, '').replace(/v\\d+$/, ''),\n    doi: tag(e, 'arxiv:doi'),\n    url: absUrl.replace('http://', 'https://').replace(/v\\d+$/, ''),\n    pdf_url: pdf ? pdf[1].replace('http://', 'https://') : '',\n  });\n}\n\n// ---- Semantic Scholar ----\nconst fromS2 = (Array.isArray(s2Resp.data) ? s2Resp.data : []).map((p) => ({\n  title: clean(p.title),\n  abstract: clean(p.abstract),\n  authors: (p.authors || []).map((a) => clean(a.name)),\n  published: p.publicationDate || '',\n  year: p.year || '',\n  s2_id: p.paperId || '',\n  arxiv_id: p.externalIds?.ArXiv || '',\n  doi: p.externalIds?.DOI || '',\n  url: p.url || '',\n  pdf_url: p.openAccessPdf?.url || '',\n  citations: p.citationCount ?? '',\n}));\n\n// ---- merge on normalised title ----\nconst merged = new Map();\nfor (const a of fromArxiv) merged.set(normTitle(a.title), { ...a, source: 'arxiv', year: (a.published || '').slice(0, 4), citations: '', s2_id: '' });\nfor (const s of fromS2) {\n  const k = normTitle(s.title);\n  if (!k) continue;\n  if (merged.has(k)) {\n    const cur = merged.get(k);\n    merged.set(k, { ...cur, source: 'both', s2_id: s.s2_id, citations: s.citations, doi: cur.doi || s.doi, pdf_url: cur.pdf_url || s.pdf_url });\n  } else {\n    merged.set(k, { ...s, source: 'semantic_scholar' });\n  }\n}\n\n// ---- drop already-known + papers without a usable abstract ----\nconst known = new Set($('Load Existing Papers').all().map((i) => i.json.dedupe_key).filter(Boolean));\nconst now = new Date().toISOString();\nconst fresh = [];\nfor (const [k, p] of merged) {\n  if (!p.title || (p.abstract || '').length < 80) continue;\n  const dedupe_key = ctx.topic_id + '_' + hash(k);\n  if (known.has(dedupe_key)) continue;\n  fresh.push({\n    dedupe_key,\n    topic_id: ctx.topic_id,\n    user_email: ctx.user_email,\n    topic: ctx.topic,\n    title: p.title,\n    authors: (p.authors || []).slice(0, 12).join('; '),\n    abstract: p.abstract,\n    year: p.year,\n    published: p.published,\n    source: p.source,\n    arxiv_id: p.arxiv_id,\n    s2_id: p.s2_id,\n    doi: p.doi,\n    url: p.url || (p.arxiv_id ? 'https://arxiv.org/abs/' + p.arxiv_id : (p.doi ? 'https://doi.org/' + p.doi : '')),\n    pdf_url: p.pdf_url,\n    citations: p.citations,\n    status: 'new',\n    relevance: '',\n    relevance_reason: '',\n    summary: '',\n    key_findings: '',\n    keywords: '',\n    methodology: '',\n    related_queries: '',\n    drive_url: '',\n    citation_bibtex: '',\n    citation_apa: '',\n    alert_sent: 'no',\n    added_at: now,\n    summarized_at: '',\n    reviewed_at: '',\n  });\n}\nfresh.sort((a, b) => String(b.published).localeCompare(String(a.published)));\n\nif (fresh.length === 0) {\n  return [{ json: { _skip: true, topic_id: ctx.topic_id, topic: ctx.topic, arxiv_found: fromArxiv.length, s2_found: fromS2.length } }];\n}\nreturn fresh.slice(0, MAX_NEW_PER_TOPIC).map((r) => ({ json: r }));\n"
+      },
+      "id": "698e635f-9e15-4e7e-a761-82d7dc3e5b6a",
+      "name": "Merge & Dedupe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2048,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3b96dc0a-bc6a-580e-8603-f1cdfb7683e8",
+              "leftValue": "={{ $json._skip !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "1253fee9-08b0-4d28-b9c5-29b2dd9320ab",
+      "name": "Any New Papers?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2272,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Papers",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "dedupe_key",
+              "displayName": "dedupe_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "topic_id",
+              "displayName": "topic_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "user_email",
+              "displayName": "user_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "topic",
+              "displayName": "topic",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "title",
+              "displayName": "title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "authors",
+              "displayName": "authors",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "abstract",
+              "displayName": "abstract",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "year",
+              "displayName": "year",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "published",
+              "displayName": "published",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "arxiv_id",
+              "displayName": "arxiv_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "s2_id",
+              "displayName": "s2_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "doi",
+              "displayName": "doi",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "url",
+              "displayName": "url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "pdf_url",
+              "displayName": "pdf_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "citations",
+              "displayName": "citations",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "relevance",
+              "displayName": "relevance",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "relevance_reason",
+              "displayName": "relevance_reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "key_findings",
+              "displayName": "key_findings",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "keywords",
+              "displayName": "keywords",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "methodology",
+              "displayName": "methodology",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "related_queries",
+              "displayName": "related_queries",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "drive_url",
+              "displayName": "drive_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "citation_bibtex",
+              "displayName": "citation_bibtex",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "citation_apa",
+              "displayName": "citation_apa",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "alert_sent",
+              "displayName": "alert_sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "added_at",
+              "displayName": "added_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summarized_at",
+              "displayName": "summarized_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reviewed_at",
+              "displayName": "reviewed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt",
+          "useAppend": true
+        }
+      },
+      "id": "2fb17b00-dde2-4236-98ac-6e83cb01bdb0",
+      "name": "Save New Papers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2480,
+        384
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF2 - runs once after the topic loop finishes\nconst items = $input.all().map((i) => i.json);\nconst added = items.filter((j) => !j._skip).length;\nconst topics = $('Select Topics').all().length;\nreturn [{\n  json: {\n    event: 'search_run',\n    details: 'Searched ' + topics + ' topic(s); ' + added + ' new paper(s) added',\n    added,\n    topics,\n  },\n}];\n"
+      },
+      "id": "119c3403-bee7-402b-aca8-7761c1b014c8",
+      "name": "Run Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1168,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vanshuk209.app.n8n.cloud/webhook/paper-summarize",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ source: 'paper-search' }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "eeaed3a0-a92b-4099-84c1-702c9f604d3f",
+      "name": "Trigger Summarization",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1392,
+        192
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "AuditLog",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $now.toISO() }}",
+            "workflow": "WF2 Paper Search",
+            "event": "search_run",
+            "level": "INFO",
+            "details": "={{ $('Run Summary').first().json.details }}",
+            "ref": ""
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "workflow",
+              "displayName": "workflow",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "level",
+              "displayName": "level",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ref",
+              "displayName": "ref",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true
+        }
+      },
+      "id": "f32f6a67-9944-44a3-8c69-785e6dfd77c8",
+      "name": "Audit Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1600,
+        192
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Search Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Active Topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily Search 07:00": {
+      "main": [
+        [
+          {
+            "node": "Load Active Topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Active Topics": {
+      "main": [
+        [
+          {
+            "node": "Load Existing Papers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Existing Papers": {
+      "main": [
+        [
+          {
+            "node": "Select Topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Topics": {
+      "main": [
+        [
+          {
+            "node": "Each Topic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Each Topic": {
+      "main": [
+        [
+          {
+            "node": "Run Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Queries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Queries": {
+      "main": [
+        [
+          {
+            "node": "Fetch arXiv",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch arXiv": {
+      "main": [
+        [
+          {
+            "node": "Polite Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Polite Wait": {
+      "main": [
+        [
+          {
+            "node": "Fetch Semantic Scholar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Semantic Scholar": {
+      "main": [
+        [
+          {
+            "node": "Merge & Dedupe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge & Dedupe": {
+      "main": [
+        [
+          {
+            "node": "Any New Papers?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any New Papers?": {
+      "main": [
+        [
+          {
+            "node": "Save New Papers",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Each Topic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save New Papers": {
+      "main": [
+        [
+          {
+            "node": "Each Topic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Summary": {
+      "main": [
+        [
+          {
+            "node": "Trigger Summarization",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Summarization": {
+      "main": [
+        [
+          {
+            "node": "Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "NnUEJEYuiH1gL7wa",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "ef314c54-5dff-45c2-a8c2-81d71129bc9b",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "e5155ba07b690e7de560bbbc2f3d4b47ea4240e267898ab8bfcabf708d711d0a"
+  },
+  "nodeGroups": [],
+  "id": "2GZBO1e1fIIn3kvQ",
+  "tags": []
+}

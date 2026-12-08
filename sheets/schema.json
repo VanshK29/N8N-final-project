@@ -1,0 +1,53 @@
+{
+  "Topics": [
+    "topic_id",
+    "user_email",
+    "user_name",
+    "topic",
+    "keywords",
+    "active",
+    "created_at",
+    "last_searched_at"
+  ],
+  "Papers": [
+    "dedupe_key",
+    "topic_id",
+    "user_email",
+    "topic",
+    "title",
+    "authors",
+    "abstract",
+    "year",
+    "published",
+    "source",
+    "arxiv_id",
+    "s2_id",
+    "doi",
+    "url",
+    "pdf_url",
+    "citations",
+    "status",
+    "relevance",
+    "relevance_reason",
+    "summary",
+    "key_findings",
+    "keywords",
+    "methodology",
+    "related_queries",
+    "drive_url",
+    "citation_bibtex",
+    "citation_apa",
+    "alert_sent",
+    "added_at",
+    "summarized_at",
+    "reviewed_at"
+  ],
+  "AuditLog": [
+    "timestamp",
+    "workflow",
+    "event",
+    "level",
+    "details",
+    "ref"
+  ]
+}

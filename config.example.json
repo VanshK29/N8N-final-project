@@ -1,0 +1,12 @@
+{
+  "google_sheet_url_or_id": "https://docs.google.com/spreadsheets/d/XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX/edit",
+  "google_drive_folder_url_or_id": "https://drive.google.com/drive/folders/YYYYYYYYYYYYYYYYYYYYYYYYYY",
+  "n8n_base_url": "http://localhost:5678",
+  "admin_email": "you@gmail.com",
+  "credential_ids": {
+    "sheets": "",
+    "gmail": "",
+    "drive": "",
+    "openai": ""
+  }
+}

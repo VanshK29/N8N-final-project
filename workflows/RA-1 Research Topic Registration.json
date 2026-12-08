@@ -1,0 +1,494 @@
+{
+  "name": "RA-1 Research Topic Registration",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "Entry point. POST /webhook/research-topic {email, topic, keywords}. Validates, stores the topic (de-duplicated by topic_id), e-mails a confirmation and triggers WF2 (paper search).",
+        "height": 150,
+        "width": 520
+      },
+      "id": "5d4e32ad-e3ac-4144-a1ad-9008c438a4e8",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "research-topic",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "5f482a73-4869-4191-ab2f-9a888150f961",
+      "name": "Register Topic",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        64,
+        240
+      ],
+      "webhookId": "b3e146ce-2971-46d0-a4d9-784050b82c48"
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF1 - Validate & normalize the registration payload\nconst src = $input.first().json;\nconst b = src.body || src;\n\nconst email = String(b.email || '').trim().toLowerCase();\nconst topic = String(b.topic || '').replace(/\\s+/g, ' ').trim();\nlet kw = b.keywords || [];\nif (typeof kw === 'string') kw = kw.split(',');\nif (!Array.isArray(kw)) kw = [];\nkw = kw.map((k) => String(k).trim()).filter(Boolean).slice(0, 10);\n\nconst errors = [];\nif (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) errors.push('A valid \"email\" is required');\nif (topic.length < 3 || topic.length > 200) errors.push('\"topic\" must be 3-200 characters');\n\nconst hash = (s) => {\n  let a = 5381, c2 = 7;\n  for (let i = 0; i < s.length; i++) {\n    const c = s.charCodeAt(i);\n    a = (Math.imul(a, 33) ^ c) >>> 0;\n    c2 = (Math.imul(c2, 131) + c) >>> 0;\n  }\n  return a.toString(36) + c2.toString(36);\n};\n\nreturn [{\n  json: {\n    valid: errors.length === 0,\n    errors,\n    topic_id: 't_' + hash(email + '|' + topic.toLowerCase()),\n    user_email: email,\n    user_name: String(b.name || '').trim() || email.split('@')[0],\n    topic,\n    keywords: kw.join(', '),\n    active: 'yes',\n    created_at: new Date().toISOString(),\n    last_searched_at: '',\n  },\n}];\n"
+      },
+      "id": "87996b12-3b4e-47c3-959d-eabb52a091e1",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        288,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ca7d8db5-4190-5c11-8e17-5551c32fb82f",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "9f1bb1fb-3f7f-444c-ad43-a5d7a690a6c3",
+      "name": "Valid Input?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        512,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Topics",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "topic_id"
+          ],
+          "schema": [
+            {
+              "id": "topic_id",
+              "displayName": "topic_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "user_email",
+              "displayName": "user_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "user_name",
+              "displayName": "user_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "topic",
+              "displayName": "topic",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "keywords",
+              "displayName": "keywords",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "active",
+              "displayName": "active",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "created_at",
+              "displayName": "created_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_searched_at",
+              "displayName": "last_searched_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt",
+          "useAppend": true
+        }
+      },
+      "id": "9475954c-37b1-49df-9c78-508d4c8e2d9d",
+      "name": "Save Topic",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        160
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Validate Input').first().json.user_email }}",
+        "subject": "Your research topic is registered",
+        "message": "=<div style=\"font-family:Arial,sans-serif;max-width:560px\"><h3>Topic registered</h3><p>Hi {{ $('Validate Input').first().json.user_name.replace(/</g,'&lt;') }},</p><p>We are now tracking <b>{{ $('Validate Input').first().json.topic.replace(/</g,'&lt;') }}</b>. Relevant papers are collected daily, summarised with AI, and sent to you as instant alerts and a weekly digest.</p></div>",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "26ac1904-263a-4c55-8623-1d021725e0a6",
+      "name": "Send Confirmation",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        944,
+        160
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "webhookId": "21b6ef2c-d853-4d90-b0e8-a31c836ac360",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "so95JQkwv7hblnR1",
+          "name": "Gmail account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://vanshuk209.app.n8n.cloud/webhook/paper-search",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ topic_id: $('Validate Input').first().json.topic_id }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "cfea2cb5-24d6-4180-a2d8-01b18263d134",
+      "name": "Trigger Paper Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1168,
+        160
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "AuditLog",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $now.toISO() }}",
+            "workflow": "WF1 Topic Registration",
+            "event": "topic_registered",
+            "level": "INFO",
+            "details": "={{ $('Validate Input').first().json.user_email + ' -> ' + $('Validate Input').first().json.topic }}",
+            "ref": "={{ $('Validate Input').first().json.topic_id }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "workflow",
+              "displayName": "workflow",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "level",
+              "displayName": "level",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ref",
+              "displayName": "ref",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true
+        }
+      },
+      "id": "27137506-0bc6-43af-ad6b-afa19f165fe9",
+      "name": "Audit Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1392,
+        160
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'registered', topic_id: $('Validate Input').first().json.topic_id, message: 'Topic saved. Papers are being collected - check your e-mail shortly.' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "17b7edca-966e-4d05-95e4-82f31cfcd0a5",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1600,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'error', errors: $json.errors }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "c0a0b8e6-54fc-458b-8990-0701f6378fbb",
+      "name": "Respond Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        368
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Register Topic": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [
+          {
+            "node": "Valid Input?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Input?": {
+      "main": [
+        [
+          {
+            "node": "Save Topic",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Topic": {
+      "main": [
+        [
+          {
+            "node": "Send Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Confirmation": {
+      "main": [
+        [
+          {
+            "node": "Trigger Paper Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Paper Search": {
+      "main": [
+        [
+          {
+            "node": "Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Log": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "NnUEJEYuiH1gL7wa",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "9021a7eb-e97c-49cc-9801-60e1f1bb5da8",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "e5155ba07b690e7de560bbbc2f3d4b47ea4240e267898ab8bfcabf708d711d0a"
+  },
+  "nodeGroups": [],
+  "id": "Rrk2Zv8V022Dj1AH",
+  "tags": []
+}

@@ -1,0 +1,1207 @@
+{
+  "name": "RA-4 Reference Management & Repository",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "Three entry points. (1) GET /webhook/repository-search?q=...&format=json|bibtex - searchable knowledge base + BibTeX export. (2) Daily 08:00 - writes BibTeX/APA citations. (3) GET /webhook/paper-review - human approval (Keep/Discard) from e-mail links.",
+        "height": 150,
+        "width": 520
+      },
+      "id": "58b25cd8-a329-483a-b730-690482e8daf8",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "path": "repository-search",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "3805b4bf-c191-4e4f-9ad2-be5b54d32786",
+      "name": "Repository Search",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        64,
+        240
+      ],
+      "webhookId": "be580ae6-af18-4e54-8f3f-fefbeb314699"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Papers",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "5bf4dc88-b2aa-4a81-916b-134a1faf4fc3",
+      "name": "Load Papers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        288,
+        240
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF4 - searchable repository + reference export\n// GET /repository-search?q=...&topic_id=...&email=...&status=summarized|needs_review|all&format=json|bibtex&limit=20\n// ---- shared citation helpers (inlined by the generator) ----\nconst authorList = (a) => String(a || '').split(';').map((x) => x.trim()).filter(Boolean);\nconst bibEsc = (s) => String(s || '').replace(/([&%$#_])/g, '\\\\$1');\nconst lastNameOf = (n) => { const parts = String(n).trim().split(/\\s+/); return parts[parts.length - 1] || ''; };\nconst toBibtex = (p) => {\n  const au = authorList(p.authors);\n  const stop = new Set(['a', 'an', 'the', 'of', 'on', 'for', 'and', 'in', 'to', 'with']);\n  const firstWord = String(p.title || '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !stop.has(w))[0] || 'paper';\n  const key = (lastNameOf(au[0] || 'anon').toLowerCase().replace(/[^a-z]/g, '') || 'anon') + (p.year || '') + firstWord;\n  const journal = p.arxiv_id ? 'arXiv preprint arXiv:' + p.arxiv_id : 'Semantic Scholar';\n  const lines = [\n    '@article{' + key + ',',\n    '  title = {' + bibEsc(p.title) + '},',\n    '  author = {' + au.map(bibEsc).join(' and ') + '},',\n    '  year = {' + (p.year || '') + '},',\n    '  journal = {' + journal + '},',\n  ];\n  if (p.doi) lines.push('  doi = {' + p.doi + '},');\n  lines.push('  url = {' + (p.url || '') + '}', '}');\n  return lines.join('\\n');\n};\nconst apaName = (n) => {\n  const parts = String(n).trim().split(/\\s+/);\n  const last = parts.pop();\n  const initials = parts.map((x) => (x[0] || '').toUpperCase() + '.').join(' ');\n  return initials ? last + ', ' + initials : last;\n};\nconst toApa = (p) => {\n  const au = authorList(p.authors).map(apaName);\n  let a = '';\n  if (au.length === 1) a = au[0];\n  else if (au.length === 2) a = au[0] + ' & ' + au[1];\n  else if (au.length > 2 && au.length <= 6) a = au.slice(0, -1).join(', ') + ', & ' + au[au.length - 1];\n  else if (au.length > 6) a = au.slice(0, 6).join(', ') + ', et al.';\n  const src = p.arxiv_id ? 'arXiv preprint arXiv:' + p.arxiv_id : 'Semantic Scholar';\n  return (a ? a + ' ' : '') + '(' + (p.year || 'n.d.') + '). ' + String(p.title || '').replace(/\\.$/, '') + '. ' + src + '. ' + (p.doi ? 'https://doi.org/' + p.doi : (p.url || ''));\n};\n// ---- end helpers ----\n\nconst q = $('Repository Search').first().json.query || {};\nconst terms = String(q.q || '').toLowerCase().split(/\\s+/).filter(Boolean);\nconst status = String(q.status || 'summarized').toLowerCase();\nconst format = String(q.format || 'json').toLowerCase();\nconst email = String(q.email || '').trim().toLowerCase();\nconst limit = Math.max(1, Math.min(Number(q.limit) || 20, 100));\n\nlet rows = $input.all().map((i) => i.json).filter((r) => r.dedupe_key);\nif (status !== 'all') rows = rows.filter((r) => r.status === status);\nif (q.topic_id) rows = rows.filter((r) => r.topic_id === q.topic_id);\nif (email) rows = rows.filter((r) => String(r.user_email).toLowerCase() === email);\n\nconst scored = rows.map((r) => {\n  const f = {\n    title: String(r.title).toLowerCase(),\n    kw: String(r.keywords).toLowerCase(),\n    topic: String(r.topic).toLowerCase(),\n    text: (String(r.summary) + ' ' + String(r.abstract) + ' ' + String(r.authors)).toLowerCase(),\n  };\n  let score = 0;\n  for (const t of terms) {\n    const s = (f.title.includes(t) ? 5 : 0) + (f.kw.includes(t) ? 3 : 0) + (f.topic.includes(t) ? 2 : 0) + (f.text.includes(t) ? 1 : 0);\n    if (s === 0) return { r, score: -1 }; // every search term must match somewhere\n    score += s;\n  }\n  return { r, score };\n}).filter((x) => x.score >= 0);\n\nscored.sort((a, b) => b.score - a.score || (Number(b.r.relevance) || 0) - (Number(a.r.relevance) || 0));\nconst hits = scored.slice(0, limit).map((x) => x.r);\n\nif (format === 'bibtex') {\n  return [{ json: { contentType: 'text/plain; charset=utf-8', body: hits.map((p) => p.citation_bibtex || toBibtex(p)).join('\\n\\n') } }];\n}\nconst results = hits.map((p) => ({\n  title: p.title, authors: p.authors, year: p.year, topic: p.topic, status: p.status,\n  relevance: p.relevance, summary: p.summary, keywords: p.keywords, url: p.url,\n  drive_url: p.drive_url, citation_apa: p.citation_apa || toApa(p),\n}));\nreturn [{ json: { contentType: 'application/json; charset=utf-8', body: JSON.stringify({ count: results.length, results }, null, 2) } }];\n"
+      },
+      "id": "7dc94f9f-1c5a-4685-8cc1-403227b6caa1",
+      "name": "Search & Rank",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "={{ $json.contentType }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "c4bf0f18-81fd-48d8-bdf3-2bed03c14880",
+      "name": "Respond Search",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "544b98d8-2e37-4f17-8742-2542e6f3c2d7",
+      "name": "Daily Citations 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        64,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Papers",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "status",
+              "lookupValue": "summarized"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b517eb8e-ff73-4949-a7a6-4b854d00f96e",
+      "name": "Load Summarized Papers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        288,
+        512
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// WF4 - generate missing BibTeX and APA citations\n\nconst authorList = (a) =>\n  String(a || '').split(';').map(x => x.trim()).filter(Boolean);\n\nconst bibEsc = (s) =>\n  String(s || '').replace(/([&%$#_])/g, '\\\\$1');\n\nconst lastNameOf = (n) => {\n  const parts = String(n).trim().split(/\\s+/);\n  return parts[parts.length - 1] || '';\n};\n\nconst toBibtex = (p) => {\n  const au = authorList(p.authors);\n\n  const stop = new Set([\n    'a', 'an', 'the', 'of', 'on', 'for',\n    'and', 'in', 'to', 'with'\n  ]);\n\n  const firstWord =\n    String(p.title || '').toLowerCase()\n      .split(/[^a-z0-9]+/)\n      .filter(w => w && !stop.has(w))[0] || 'paper';\n\n  const key =\n    (lastNameOf(au[0] || 'anon')\n      .toLowerCase().replace(/[^a-z]/g, '') || 'anon') +\n    (p.year || '') + firstWord;\n\n  const source = p.arxiv_id\n    ? 'arXiv preprint arXiv:' + p.arxiv_id\n    : '';\n\n  const lines = [\n    '@article{' + key + ',',\n    '  title = {' + bibEsc(p.title) + '},',\n    '  author = {' + au.map(bibEsc).join(' and ') + '},',\n    '  year = {' + (p.year || '') + '},',\n  ];\n\n  if (source) {\n    lines.push('  journal = {' + bibEsc(source) + '},');\n  }\n\n  if (p.doi) {\n    lines.push('  doi = {' + p.doi + '},');\n  }\n\n  lines.push('  url = {' + (p.url || '') + '}');\n  lines.push('}');\n\n  return lines.join('\\n');\n};\n\nconst apaName = (n) => {\n  const parts = String(n).trim().split(/\\s+/);\n  const last = parts.pop();\n  const initials = parts\n    .map(x => (x[0] || '').toUpperCase() + '.')\n    .join(' ');\n\n  return initials ? last + ', ' + initials : last;\n};\n\nconst toApa = (p) => {\n  const au = authorList(p.authors).map(apaName);\n\n  let a = '';\n\n  if (au.length === 1) {\n    a = au[0];\n  } else if (au.length === 2) {\n    a = au[0] + ' & ' + au[1];\n  } else if (au.length > 2 && au.length <= 6) {\n    a = au.slice(0, -1).join(', ') + ', & ' + au[au.length - 1];\n  } else if (au.length > 6) {\n    a = au.slice(0, 6).join(', ') + ', et al.';\n  }\n\n  const source = p.arxiv_id\n    ? 'arXiv preprint arXiv:' + p.arxiv_id\n    : '';\n\n  return (a ? a + ' ' : '') +\n    '(' + (p.year || 'n.d.') + '). ' +\n    String(p.title || '').replace(/\\.$/, '') + '. ' +\n    (source ? source + '. ' : '') +\n    (p.doi ? 'https://doi.org/' + p.doi : (p.url || ''));\n};\n\nreturn $input.all()\n  .map(i => i.json)\n  .filter(r =>\n    r.dedupe_key &&\n    (!r.citation_bibtex || !r.citation_apa)\n  )\n  .map(r => {\n    const { row_number, ...p } = r;\n\n    return {\n      json: {\n        ...p,\n        citation_bibtex: r.citation_bibtex || toBibtex(p),\n        citation_apa: r.citation_apa || toApa(p)\n      }\n    };\n  });\n"
+      },
+      "id": "c1622c3d-089f-4364-9ee4-cbbf4ee803dd",
+      "name": "Build Citations",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Papers",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "dedupe_key"
+          ],
+          "schema": [
+            {
+              "id": "dedupe_key",
+              "displayName": "dedupe_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "topic_id",
+              "displayName": "topic_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "user_email",
+              "displayName": "user_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "topic",
+              "displayName": "topic",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "title",
+              "displayName": "title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "authors",
+              "displayName": "authors",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "abstract",
+              "displayName": "abstract",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "year",
+              "displayName": "year",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "published",
+              "displayName": "published",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "arxiv_id",
+              "displayName": "arxiv_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "s2_id",
+              "displayName": "s2_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "doi",
+              "displayName": "doi",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "url",
+              "displayName": "url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "pdf_url",
+              "displayName": "pdf_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "citations",
+              "displayName": "citations",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "relevance",
+              "displayName": "relevance",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "relevance_reason",
+              "displayName": "relevance_reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "key_findings",
+              "displayName": "key_findings",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "keywords",
+              "displayName": "keywords",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "methodology",
+              "displayName": "methodology",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "related_queries",
+              "displayName": "related_queries",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "drive_url",
+              "displayName": "drive_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "citation_bibtex",
+              "displayName": "citation_bibtex",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "citation_apa",
+              "displayName": "citation_apa",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "alert_sent",
+              "displayName": "alert_sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "added_at",
+              "displayName": "added_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summarized_at",
+              "displayName": "summarized_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reviewed_at",
+              "displayName": "reviewed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "9058467f-e427-4927-9b18-b0574812f023",
+      "name": "Update Citations",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        512
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "path": "paper-review",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "f43e803b-e677-4712-a5e8-c70f6f7e6a84",
+      "name": "Paper Review",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        64,
+        784
+      ],
+      "webhookId": "68a52499-1562-4e20-8c44-aa8686ad3936"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Papers",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "dedupe_key",
+              "lookupValue": "={{ $json.query.key }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "73fae931-8ed6-4841-b80b-86c8ee77d7bf",
+      "name": "Load Paper For Review",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        288,
+        784
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF4 - human approval: apply the Keep / Discard decision clicked in an email\n// GET /paper-review?key=<dedupe_key>&decision=keep|discard\nconst q = $('Paper Review').first().json.query || {};\nconst key = String(q.key || '');\nconst decision = String(q.decision || '').toLowerCase();\nconst row = $input.all().map((i) => i.json).find((r) => r.dedupe_key && r.dedupe_key === key);\n\nconst esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst page = (heading, msg, color) =>\n  '<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Paper review</title></head>' +\n  '<body style=\"font-family:Arial,sans-serif;max-width:520px;margin:15vh auto;padding:0 20px;text-align:center\">' +\n  '<h2 style=\"color:' + color + '\">' + esc(heading) + '</h2><p style=\"color:#374151\">' + esc(msg) + '</p></body></html>';\n\nif (!['keep', 'discard'].includes(decision)) {\n  return [{ json: { _ok: false, _html: page('Invalid link', 'Unknown decision.', '#b91c1c') } }];\n}\nif (!row) {\n  return [{ json: { _ok: false, _html: page('Not found', 'This paper is no longer in the repository.', '#b91c1c') } }];\n}\nif (row.status !== 'needs_review') {\n  return [{ json: { _ok: false, _html: page('Already handled', 'This paper was already marked \"' + row.status + '\".', '#6b7280') } }];\n}\n\nconst { row_number, ...p } = row;\nconst keep = decision === 'keep';\nreturn [{\n  json: {\n    ...p,\n    status: keep ? 'summarized' : 'rejected',\n    reviewed_at: new Date().toISOString(),\n    _ok: true,\n    _decision: decision,\n    _html: page(keep ? 'Kept' : 'Discarded', '\"' + p.title + '\" was ' + (keep ? 'added to your repository.' : 'discarded.'), keep ? '#15803d' : '#374151'),\n  },\n}];\n"
+      },
+      "id": "11447791-dfa4-46be-b69b-c7b3ed55dd3d",
+      "name": "Apply Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        784
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "03e928f1-7dfd-52bb-96b9-58c288134e60",
+              "leftValue": "={{ $json._ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "369344e5-6e8e-4403-b1d6-89b092d6609c",
+      "name": "Decision Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        784
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Papers",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "dedupe_key"
+          ],
+          "schema": [
+            {
+              "id": "dedupe_key",
+              "displayName": "dedupe_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "topic_id",
+              "displayName": "topic_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "user_email",
+              "displayName": "user_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "topic",
+              "displayName": "topic",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "title",
+              "displayName": "title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "authors",
+              "displayName": "authors",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "abstract",
+              "displayName": "abstract",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "year",
+              "displayName": "year",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "published",
+              "displayName": "published",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "arxiv_id",
+              "displayName": "arxiv_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "s2_id",
+              "displayName": "s2_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "doi",
+              "displayName": "doi",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "url",
+              "displayName": "url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "pdf_url",
+              "displayName": "pdf_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "citations",
+              "displayName": "citations",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "relevance",
+              "displayName": "relevance",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "relevance_reason",
+              "displayName": "relevance_reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "key_findings",
+              "displayName": "key_findings",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "keywords",
+              "displayName": "keywords",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "methodology",
+              "displayName": "methodology",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "related_queries",
+              "displayName": "related_queries",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "drive_url",
+              "displayName": "drive_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "citation_bibtex",
+              "displayName": "citation_bibtex",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "citation_apa",
+              "displayName": "citation_apa",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "alert_sent",
+              "displayName": "alert_sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "added_at",
+              "displayName": "added_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summarized_at",
+              "displayName": "summarized_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reviewed_at",
+              "displayName": "reviewed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "3ac63570-e0b2-48d3-b639-b471c05c80c3",
+      "name": "Update Reviewed Paper",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        944,
+        704
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "AuditLog",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $now.toISO() }}",
+            "workflow": "WF4 Repository",
+            "event": "paper_reviewed",
+            "level": "INFO",
+            "details": "={{ $('Apply Decision').first().json._decision + ': ' + $('Apply Decision').first().json.title }}",
+            "ref": "={{ $('Apply Decision').first().json.dedupe_key }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "workflow",
+              "displayName": "workflow",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "level",
+              "displayName": "level",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ref",
+              "displayName": "ref",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true
+        }
+      },
+      "id": "edc6b285-9f7b-4cbb-b69b-0415a2b506e7",
+      "name": "Audit Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1168,
+        704
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $('Apply Decision').first().json._html }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      },
+      "id": "7f5f08f7-40c4-413b-8c65-c7f68e91eaf7",
+      "name": "Respond Review Page",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1392,
+        784
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Repository Search": {
+      "main": [
+        [
+          {
+            "node": "Load Papers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Papers": {
+      "main": [
+        [
+          {
+            "node": "Search & Rank",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search & Rank": {
+      "main": [
+        [
+          {
+            "node": "Respond Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily Citations 08:00": {
+      "main": [
+        [
+          {
+            "node": "Load Summarized Papers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Summarized Papers": {
+      "main": [
+        [
+          {
+            "node": "Build Citations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Citations": {
+      "main": [
+        [
+          {
+            "node": "Update Citations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Paper Review": {
+      "main": [
+        [
+          {
+            "node": "Load Paper For Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Paper For Review": {
+      "main": [
+        [
+          {
+            "node": "Apply Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Decision": {
+      "main": [
+        [
+          {
+            "node": "Decision Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision Valid?": {
+      "main": [
+        [
+          {
+            "node": "Update Reviewed Paper",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Review Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Reviewed Paper": {
+      "main": [
+        [
+          {
+            "node": "Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Log": {
+      "main": [
+        [
+          {
+            "node": "Respond Review Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "NnUEJEYuiH1gL7wa",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "ba805b28-b33f-4a7e-aa6e-43da1be6fe63",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "e5155ba07b690e7de560bbbc2f3d4b47ea4240e267898ab8bfcabf708d711d0a"
+  },
+  "nodeGroups": [],
+  "id": "zDXbDSrF5ZxgHvpH",
+  "tags": []
+}

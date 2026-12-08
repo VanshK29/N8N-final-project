@@ -1,0 +1,210 @@
+{
+  "name": "RA-6 Error Handler & Audit",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "Set as the Error Workflow of WF1-WF5. Any failed execution is written to the AuditLog sheet (level=ERROR) and e-mailed to the admin.",
+        "height": 150,
+        "width": 520
+      },
+      "id": "201b81cd-56c9-407e-b4a0-80d24e722472",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "114140fb-657b-49a5-b087-dd1d3afcc0ca",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        64,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// WF6 - turn the Error Trigger payload into an audit row + e-mail\nconst e = $input.first().json;\nconst wf = (e.workflow && e.workflow.name) || 'unknown workflow';\nconst node = (e.execution && e.execution.lastNodeExecuted) || 'unknown node';\nconst msg = (e.execution && e.execution.error && e.execution.error.message) || 'unknown error';\nconst url = (e.execution && e.execution.url) || '';\nreturn [{\n  json: {\n    timestamp: new Date().toISOString(),\n    workflow: wf,\n    event: 'workflow_error',\n    level: 'ERROR',\n    details: (node + ': ' + msg).slice(0, 500),\n    ref: (e.execution && e.execution.id) || '',\n    subject: '[Research Assistant] ' + wf + ' failed',\n    html: '<p><b>' + wf + '</b> failed at node <b>' + node + '</b>.</p><pre>' + msg.replace(/</g, '&lt;') + '</pre>' + (url ? '<p><a href=\"' + url + '\">Open execution</a></p>' : ''),\n  },\n}];\n"
+      },
+      "id": "632b49b4-5db7-445e-a348-996aab8516f5",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        288,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1ngymgQr-6eEfyTLo_culQyPowputLWjsVl8Ivn1E8gE",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "AuditLog",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "workflow",
+              "displayName": "workflow",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "level",
+              "displayName": "level",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ref",
+              "displayName": "ref",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt",
+          "useAppend": true
+        }
+      },
+      "id": "6b93bfe1-ec55-46c3-b2e1-0dc12726fc62",
+      "name": "Log Error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        512,
+        160
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3Igo1b1I1iV6bzdj",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "kasliwalvansh@gmail.com",
+        "subject": "={{ $('Format Error').first().json.subject }}",
+        "message": "={{ $('Format Error').first().json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "ec670261-7b7d-4067-af82-4de3ccab4f59",
+      "name": "Alert Admin",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        512,
+        352
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "webhookId": "94b67765-2732-4209-9c4d-3bc48110f609",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "so95JQkwv7hblnR1",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Alert Admin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "ba796283-b0dc-466a-afed-f54671de5c49",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "e5155ba07b690e7de560bbbc2f3d4b47ea4240e267898ab8bfcabf708d711d0a"
+  },
+  "nodeGroups": [],
+  "id": "NnUEJEYuiH1gL7wa",
+  "tags": []
+}
